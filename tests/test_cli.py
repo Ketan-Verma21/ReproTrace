@@ -1,4 +1,5 @@
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,10 @@ from conftest import install_fixture_run
 from reprotrace import __version__
 from reprotrace.capture import runner as capture_runner
 from reprotrace.cli import app
+
+# Python opens a file with openat on every platform; `cat` may not (uutils coreutils checks
+# the path with statx first and never opens a missing file).
+READ_FILE = [sys.executable, "-c", "import sys; print(open(sys.argv[1]).read())"]
 
 runner = CliRunner()
 
@@ -60,7 +65,7 @@ def test_capture_without_strace_exits_2(tmp_path: Path, monkeypatch: pytest.Monk
 def test_show_summarizes_captured_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     capture_result = runner.invoke(
-        app, ["capture", "--label", "local", "--", "sh", "-c", "cat /nonexistent_reprotrace"]
+        app, ["capture", "--label", "local", "--", *READ_FILE, "/nonexistent_reprotrace"]
     )
     assert capture_result.exit_code == 0, capture_result.output
     (run_folder,) = (tmp_path / ".reprotrace" / "runs").iterdir()
@@ -82,7 +87,7 @@ def test_show_unknown_run_exits_1(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 @needs_strace
 def test_diff_of_two_groups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
-    command = ["--", "sh", "-c", "cat marker.txt"]
+    command = ["--", *READ_FILE, "marker.txt"]
     (tmp_path / "marker.txt").write_text("x")
     good = runner.invoke(app, ["capture", "--label", "good", "--runs", "2", *command])
     (tmp_path / "marker.txt").unlink()
@@ -112,7 +117,7 @@ def test_diff_unknown_group_exits_1(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_full_flow_capture_diff_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Phase 6 exit check: capture twice, diff, report; the report reads clearly."""
     monkeypatch.chdir(tmp_path)
-    command = ["--", "sh", "-c", "cat marker.txt"]
+    command = ["--", *READ_FILE, "marker.txt"]
     (tmp_path / "marker.txt").write_text("x")
     assert (
         runner.invoke(app, ["capture", "--label", "good", "--runs", "2", *command]).exit_code == 0

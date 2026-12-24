@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0
 
 - `verify` proves an environment cause by re-running the failing command: first with the
   failing side's own environment (read from its trace) to confirm the failure reproduces,
