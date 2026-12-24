@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from reprotrace import config
 from reprotrace.capture.redact import REDACTED, is_secret_key, looks_like_token, redact_value
 from reprotrace.diff.align import align_events
 from reprotrace.diff.divergences import (
@@ -12,6 +13,7 @@ from reprotrace.diff.divergences import (
     exit_text,
     first_ids,
 )
+from reprotrace.diff.env_reads import EnvReads, env_reads
 from reprotrace.diff.processes import (
     ProcessNode,
     build_process_tree,
@@ -87,20 +89,40 @@ class Comparison:
     # Basenames of files each side opened or stat'ed successfully (first run), used to
     # recognise search-path probing: a failed lookup of a name that was found elsewhere.
     found_names: dict[str, set[str]] = field(default_factory=dict)
+    # Environment variables each side's program read (capture --trace-env), first run.
+    env_reads: dict[str, EnvReads] = field(default_factory=dict)
 
 
-def _root_env_event(events: list[Event]) -> Event | None:
+def root_env_event(events: list[Event]) -> Event | None:
     for event in events:
         if event.proc == ROOT and event.kind == "exec" and event.result == "0":
             return event
     return None
 
 
+def without_envtrace(name: str, value: str) -> str | None:
+    """Remove what --trace-env added to LD_PRELOAD or PYTHONPATH; None if nothing is left.
+
+    A traced side must not look different from an untraced one because of the helpers.
+    """
+    if name not in ("LD_PRELOAD", "PYTHONPATH") or config.ENVTRACE_DIR_PREFIX not in value:
+        return value
+    separator = " " if name == "LD_PRELOAD" else ":"
+    parts = value.replace(":", " ").split() if name == "LD_PRELOAD" else value.split(":")
+    kept = [p for p in parts if p and config.ENVTRACE_DIR_PREFIX not in p]
+    return separator.join(kept) if kept else None
+
+
 def _normalized_env(events: list[Event], normalizer: Normalizer) -> dict[str, str]:
-    event = _root_env_event(events)
+    event = root_env_event(events)
     if event is None:
         return {}
-    return {key: normalizer.text(value) for key, value in execve_env(event.args).items()}
+    env = {}
+    for key, raw in execve_env(event.args).items():
+        value = without_envtrace(key, raw)
+        if value is not None:
+            env[key] = normalizer.text(value)
+    return env
 
 
 def _prepare(side: Side, norm_config: NormalizationConfig) -> _PreparedSide:
@@ -140,8 +162,8 @@ def _display_env_value(key: str, value: str | None) -> str:
 def _env_findings(
     a: _PreparedSide, b: _PreparedSide, config: DiffConfig, labels: Labels
 ) -> list[Finding]:
-    a_event = _root_env_event(a.events)
-    b_event = _root_env_event(b.events)
+    a_event = root_env_event(a.events)
+    b_event = root_env_event(b.events)
     if a_event is None or b_event is None:
         return []
     ignored = set(config.ignored_env_vars) | a.unstable_env | b.unstable_env
@@ -299,6 +321,7 @@ def compare_sides(
         last_matched_seq=last_matched,
         env_rows=env_rows,
         found_names={"a": _found_names(pa.events), "b": _found_names(pb.events)},
+        env_reads={"a": env_reads(pa.events), "b": env_reads(pb.events)},
     )
     for side in (pa, pb):
         if side.run_count == 1:
@@ -306,7 +329,25 @@ def compare_sides(
                 f"{side.label} has 1 run, so run-to-run noise could not be filtered there "
                 "(capture with --runs 2 or more)."
             )
+    for key, side in (("a", pa), ("b", pb)):
+        comparison.notes += _env_reads_notes(side.label, comparison.env_reads[key])
     return comparison
+
+
+def _env_reads_notes(label: str, reads: EnvReads) -> list[str]:
+    if not reads.traced:
+        return []
+    count = len(reads.first_read)
+    if reads.complete:
+        return [
+            f"{label} was captured with --trace-env: the program read {count} environment "
+            "variable(s); differing variables it never read rank lower."
+        ]
+    shown = "; ".join(reads.gaps[:2]) + (" ..." if len(reads.gaps) > 2 else "")
+    return [
+        f"{label} was captured with --trace-env ({count} variable(s) read), but the record "
+        f"is incomplete, so unread variables are not ranked lower: {shown}."
+    ]
 
 
 @dataclass

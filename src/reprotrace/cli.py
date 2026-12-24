@@ -12,11 +12,17 @@ from reprotrace import __version__, config
 from reprotrace.ai.explain import explain_saved
 from reprotrace.ai.gemini import GeminiProvider
 from reprotrace.ai.redact import DEFAULT_TOP
-from reprotrace.capture.runner import capture_group
+from reprotrace.capture.runner import (
+    ProcessResult,
+    capture_group,
+    check_command_exists,
+    run_with_timeout,
+)
 from reprotrace.diff.compare import compare_saved
 from reprotrace.diff.rank import rank_divergences
 from reprotrace.diff.record import record_comparison
-from reprotrace.errors import ReproTraceError
+from reprotrace.diff.verify import DEFAULT_MAX_RUNS, plan_verification, run_verification
+from reprotrace.errors import ReproTraceError, VerifyError
 from reprotrace.models import DiffConfig, NormalizationConfig, RankConfig, Run
 from reprotrace.parse.run import parse_run
 from reprotrace.report.diff_text import DEFAULT_LIMIT, render_comparison
@@ -25,6 +31,7 @@ from reprotrace.report.markdown import write_report
 from reprotrace.report.run_summary import build_run_summary, outcome_text, render_run_summary
 from reprotrace.report.runs_text import render_runs
 from reprotrace.report.terminal import make_console, print_lines, styled
+from reprotrace.report.verify_text import render_plan, render_verification
 from reprotrace.store.db import connect, list_runs, sync_runs
 
 app = typer.Typer(
@@ -100,6 +107,14 @@ def capture(
     timeout: Annotated[
         float, typer.Option(min=0.001, help="Timeout per run, in seconds.")
     ] = config.DEFAULT_TIMEOUT_S,
+    trace_env: Annotated[
+        bool,
+        typer.Option(
+            "--trace-env",
+            help="Also record which environment variables the program reads (needs a C "
+            "compiler once).",
+        ),
+    ] = False,
 ) -> None:
     """Run a command under strace and save the trace: reprotrace capture --label X -- CMD"""
     try:
@@ -110,6 +125,7 @@ def capture(
             base_dir=Path.cwd(),
             timeout_s=timeout,
             env=dict(os.environ),
+            trace_env=trace_env,
         )
     except ReproTraceError as error:
         raise _fail(ctx, error) from error
@@ -197,6 +213,50 @@ def report(
     except ReproTraceError as error:
         raise _fail(ctx, error) from error
     _out(ctx, [Text.assemble("Report written to ", styled(str(path), "accent"))])
+
+
+@app.command()
+def verify(
+    ctx: typer.Context,
+    comparison_id: Annotated[
+        str | None,
+        typer.Argument(help="Comparison id printed by 'reprotrace diff' (default: the latest)."),
+    ] = None,
+    runs: Annotated[
+        int, typer.Option("--runs", min=1, max=10, help="Runs per try (more for flaky commands).")
+    ] = 1,
+    max_runs: Annotated[
+        int, typer.Option("--max-runs", min=2, help="Stop after this many runs in all.")
+    ] = DEFAULT_MAX_RUNS,
+    timeout: Annotated[
+        float, typer.Option("--timeout", min=1.0, help="Seconds before one run is stopped.")
+    ] = config.DEFAULT_TIMEOUT_S,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask before running.")] = False,
+) -> None:
+    """Prove an environment cause by re-running the failing command with changes.
+
+    Re-runs the command with the failing side's environment, then narrows the passing
+    side's differing variables down to the smallest set that makes it succeed.
+    """
+    cwd = Path.cwd()
+    try:
+        plan = plan_verification(cwd, comparison_id, dict(os.environ))
+        check_command_exists(plan.command, plan.base_env)
+    except ReproTraceError as error:
+        raise _fail(ctx, error) from error
+    _out(ctx, render_plan(plan, runs, max_runs))
+    if plan.changes and not yes:
+        if not os.isatty(0):
+            error = VerifyError("verify runs your command again; confirm with --yes.")
+            raise _fail(ctx, error)
+        if not typer.confirm("Run it?", default=False):
+            raise typer.Exit(code=1)
+
+    def run_once(env: dict[str, str]) -> ProcessResult:
+        return run_with_timeout(plan.command, timeout, env, cwd, quiet=True)
+
+    result = run_verification(plan, run_once, runs=runs, max_runs=max_runs)
+    _out(ctx, render_verification(result))
 
 
 @app.command()

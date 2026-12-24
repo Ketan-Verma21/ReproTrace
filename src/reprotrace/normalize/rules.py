@@ -10,9 +10,11 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from reprotrace.config import ENVTRACE_DIR_PREFIX
 from reprotrace.models import Event, NormalizationConfig, RuleName
 from reprotrace.parse.syntax import fd_path
 from reprotrace.parse.syscalls import (
+    ENV_READ_SYSCALL,
     EXIT_SYSCALL,
     KILLED_SYSCALL,
     SIGNAL_SYSCALL,
@@ -125,7 +127,8 @@ class Normalizer:
         self.rewrites: list[Rewrite] = [
             rewrite for name in config.rules for rewrite in _build_rule(name, ctx)
         ]
-        self._ignored_syscalls = frozenset(config.ignored_syscalls)
+        # Environment reads (--trace-env) are evidence for env findings, never aligned.
+        self._ignored_syscalls = frozenset([*config.ignored_syscalls, ENV_READ_SYSCALL])
 
     def text(self, value: str) -> str:
         """Apply every enabled rule to ``value``."""
@@ -140,8 +143,12 @@ class Normalizer:
         """True if an event is on the ignore-list (by syscall or by normalized target)."""
         if syscall in self._ignored_syscalls:
             return True
-        prefixes = self.config.ignored_path_prefixes
-        return target is not None and any(target.startswith(p) for p in prefixes)
+        if target is None:
+            return False
+        # Loading the --trace-env helpers (the shim library, sitecustomize) is ours.
+        if ENVTRACE_DIR_PREFIX in target:
+            return True
+        return any(target.startswith(p) for p in self.config.ignored_path_prefixes)
 
     def event(self, event: Event) -> Event:
         """Return a copy of ``event`` with normalized target/result and its signature.

@@ -3,12 +3,19 @@
 import re
 from pathlib import PurePosixPath
 
+from reprotrace import config
 from reprotrace.models import EventKind
 from reprotrace.parse.syntax import fd_path, split_args, unquote
 
 EXIT_SYSCALL = "<exited>"
 KILLED_SYSCALL = "<killed>"
 SIGNAL_SYSCALL = "<signal>"
+# Pseudo syscall of an environment variable read recorded by --trace-env (Phase S).
+ENV_READ_SYSCALL = "<getenv>"
+# Marker names (they start with "=", which no variable name contains).
+ENV_LOADED = "=loaded"  # the C shim is active in this process
+ENV_PYTHON = "=python"  # the Python hook is active in this process
+ENV_ALL = "=all"  # the program iterated over the whole environment
 
 _EXEC = frozenset({"execve", "execveat"})
 _NET = frozenset(
@@ -105,14 +112,26 @@ def target_of(syscall: str, args: list[str]) -> str | None:
     return None
 
 
-def execve_env(args: list[str]) -> dict[str, str]:
-    """Return the environment array of an execve call (third argument) as a dict.
+def env_marker_name(target: str | None) -> str | None:
+    """Return the variable name a --trace-env marker reports, or None for a normal path.
 
-    Values longer than strace's -s limit end in ``...``.
+    Markers are failing ``access`` calls on ``config.ENV_MARKER_DIR + name``; the helpers
+    percent-encode '/' and '%' so the name stays one path component.
     """
+    if target is None or not target.startswith(config.ENV_MARKER_DIR):
+        return None
+    name = target[len(config.ENV_MARKER_DIR) :]
+    if not name or "/" in name:
+        return None
+    return name.replace("%2F", "/").replace("%25", "%")
+
+
+def execve_env_items(args: list[str]) -> dict[str, tuple[str, bool]]:
+    """Like ``execve_env``, but keeps the value without ``...`` and whether it was cut short
+    by strace's -s limit (a cut value cannot be reproduced exactly)."""
     if len(args) < 3 or not args[2].startswith("["):
         return {}
-    env: dict[str, str] = {}
+    env: dict[str, tuple[str, bool]] = {}
     for item in split_args(args[2][1:-1]):
         decoded = unquote(item)
         if decoded is None:
@@ -120,5 +139,16 @@ def execve_env(args: list[str]) -> dict[str, str]:
         value, truncated = decoded
         name, sep, rest = value.partition("=")
         if sep:
-            env[name] = rest + "..." if truncated else rest
+            env[name] = (rest, truncated)
     return env
+
+
+def execve_env(args: list[str]) -> dict[str, str]:
+    """Return the environment array of an execve call (third argument) as a dict.
+
+    Values longer than strace's -s limit end in ``...``.
+    """
+    return {
+        name: value + "..." if truncated else value
+        for name, (value, truncated) in execve_env_items(args).items()
+    }

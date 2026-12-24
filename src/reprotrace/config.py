@@ -20,6 +20,12 @@ KILL_GRACE_S = 5.0
 # bounding trace size; -v keeps full execve environments for environment diffs.
 STRACE_FLAGS: tuple[str, ...] = ("-f", "-ttt", "-y", "-s", "200", "-v")
 
+# --trace-env (Phase S). Each environment variable read is reported as a failing access()
+# of ENV_MARKER_DIR + name, which strace records; names starting with "=" are markers.
+ENV_MARKER_DIR = "/.reprotrace-env/"
+# Folder name of the built helpers; LD_PRELOAD/PYTHONPATH entries containing it are ours.
+ENVTRACE_DIR_PREFIX = "reprotrace-envtrace"
+
 
 def data_dir(base: Path) -> Path:
     """Return the ReproTrace data directory for a project rooted at ``base``."""

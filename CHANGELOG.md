@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- `verify` proves an environment cause by re-running the failing command: first with the
+  failing side's own environment (read from its trace) to confirm the failure reproduces,
+  then with the passing side's values, narrowed by delta debugging to the smallest set of
+  variables that fixes it. It says plainly when the failure does not reproduce here or when
+  the environment alone is not enough. On a real pair with 15 differing variables (all tied
+  at WARNING) it isolated the missing one in 5 runs.
+- `capture --trace-env` records which environment variables the program reads, which strace
+  cannot see: a `getenv()`/`secure_getenv()` wrapper (`LD_PRELOAD`, compiled from C on first
+  use and cached) and an `os.environ` hook for Python report each read as a marker system
+  call inside the trace. The comparison gives a differing variable that was read full
+  weight and uses the time of the read, and ranks variables that were provably never read
+  lower; a record with gaps (shells, static binaries, `python -I`, whole-environment reads)
+  is reported and not used to rank anything lower. On a real pair with 12 differing
+  variables the missing one went from a 12-way tie to first on its own.
+
 ## v0.1.2
 
 - README: a demo GIF of a real run (capture a working and a failing run, diff, report).

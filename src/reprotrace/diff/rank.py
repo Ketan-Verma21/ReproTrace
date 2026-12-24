@@ -29,6 +29,7 @@ from collections import defaultdict
 from pathlib import PurePosixPath
 
 from reprotrace.diff.compare import Comparison, Evidence
+from reprotrace.diff.env_reads import is_glibc_internal
 from reprotrace.models import Divergence, Event, RankConfig, SignalName
 
 
@@ -106,6 +107,8 @@ def _category(
 ENV_FULL_CREDIT_UP_TO = 3
 # A call that failed on the side whose command succeeded rarely explains the failure.
 PASSING_SIDE_FAILURE_VALUE = 0.0
+# Category credit kept by a differing variable the program provably never read (Phase S).
+UNREAD_ENV_FACTOR = 0.5
 
 
 def _is_path_value(value: str | None) -> bool:
@@ -134,19 +137,51 @@ def _env_suspect(ev: Evidence, cmp: Comparison, config: RankConfig) -> str | Non
     return None
 
 
+def env_read_state(ev: Evidence, cmp: Comparison) -> tuple[str, Event | None]:
+    """Whether the program read this variable, from ``capture --trace-env`` (Phase S).
+
+    Returns ``("read", event)``, ``("unread", None)`` when the record is complete and the
+    variable was never read, or ``("unknown", None)``. The failing side decides when there
+    is one; otherwise both sides are considered.
+    """
+    key = ev.env_key
+    if key is None:
+        return "unknown", None
+    sides = [cmp.failing_side] if cmp.failing_side else ["a", "b"]
+    reads = [cmp.env_reads[s] for s in sides if s in cmp.env_reads]
+    for side_reads in reads:
+        if key in side_reads.first_read:
+            return "read", side_reads.first_read[key]
+    if reads and all(r.complete for r in reads) and not is_glibc_internal(key):
+        return "unread", None
+    return "unknown", None
+
+
 def _env_failure(
     ev: Evidence, cmp: Comparison, config: RankConfig, suspects: int
 ) -> tuple[float, str | None]:
-    """A variable missing on the failing side, or set differently, is like a failed call."""
+    """A variable missing on the failing side, or set differently, is like a failed call.
+
+    With --trace-env, a variable the program read gets full credit, and one it never read
+    gets none: it cannot have changed what the program did.
+    """
+    state, read_event = env_read_state(ev, cmp)
+    key = ev.env_key
+    if state == "unread":
+        return (
+            0.0,
+            f"{key} was never read by the program (--trace-env), so it is unlikely the cause",
+        )
     kind = _env_suspect(ev, cmp, config)
     if kind is None:
         return 0.0, None
-    key = ev.env_key
     text = (
         f"{key} is missing where the command failed"
         if kind == "missing"
         else f"{key} has a different value where the command failed"
     )
+    if read_event is not None:
+        return config.one_sided_failure_value, f"{text}, and the program read it ({read_event.id})"
     share = min(1.0, ENV_FULL_CREDIT_UP_TO / max(suspects, 1))
     if share < 1.0:
         text += f" (one of {suspects} such variables, so it counts less)"
@@ -208,17 +243,28 @@ def _failing_events(ev: Evidence, cmp: Comparison) -> list[Event]:
     return []
 
 
-def _proximity(ev: Evidence, cmp: Comparison) -> tuple[float, str | None]:
-    events = _failing_events(ev, cmp)
+def _proximity(
+    ev: Evidence, cmp: Comparison, read_event: Event | None = None
+) -> tuple[float, str | None]:
+    """How close to the failing exit the divergence happened (later is more suspicious).
+
+    For a variable recorded by --trace-env, the moment the program read it counts.
+    """
     side = cmp.failing_side
-    # Environment differences are fixed before the program runs; distance means nothing.
-    if not events or side is None or ev.pair_index < 0:
+    if read_event is not None and side is not None:
+        events, what = [read_event], f"{ev.env_key} read "
+    else:
+        events, what = _failing_events(ev, cmp), ""
+        # Environment differences are fixed before the program runs; distance means nothing.
+        if ev.pair_index < 0:
+            events = []
+    if not events or side is None:
         return 0.0, None
     exit_seq = max(cmp.exit_seq.get(side, 0), 1)
     seq = max(e.seq for e in events)
     distance = max(exit_seq - seq, 0)
     return min(seq / exit_seq, 1.0), (
-        f"{distance} events before the failing exit on {_side_name(cmp, side)}"
+        f"{what}{distance} events before the failing exit on {_side_name(cmp, side)}"
     )
 
 
@@ -332,10 +378,25 @@ def rank_divergences(cmp: Comparison, config: RankConfig | None = None) -> list[
     total_weight = sum(config.weights.values()) or 1.0
     stability = _stability(cmp)
     categories = {d.id: _category(d, cmp.evidence[d.id], cmp, config) for d in cmp.divergences}
+    read_info = {
+        d.id: env_read_state(cmp.evidence[d.id], cmp)
+        for d in cmp.divergences
+        if d.kind == "env_diff"
+    }
+    read_state = {key: state for key, (state, _) in read_info.items()}
+    for key, state in read_state.items():
+        if state == "unread":
+            # Never read by the program (complete --trace-env record): half category credit.
+            value, reason = categories[key]
+            note = "halved because the program never read it"
+            categories[key] = (value * UNREAD_ENV_FACTOR, f"{reason}, {note}" if reason else note)
     weak_env = {
         d.id
         for d in cmp.divergences
-        if d.kind == "env_diff" and categories[d.id][0] < category_value("env_diff", config)
+        if d.kind == "env_diff"
+        and (
+            categories[d.id][0] < category_value("env_diff", config) or read_state[d.id] == "unread"
+        )
     }
     earliest = _earliest(cmp.divergences, cmp, weak_env)
     roots = _program_roots(cmp)
@@ -343,7 +404,9 @@ def rank_divergences(cmp: Comparison, config: RankConfig | None = None) -> list[
     env_suspects = sum(
         1
         for d in cmp.divergences
-        if d.kind == "env_diff" and _env_suspect(cmp.evidence[d.id], cmp, config)
+        if d.kind == "env_diff"
+        and read_state[d.id] == "unknown"
+        and _env_suspect(cmp.evidence[d.id], cmp, config)
     )
     ranked: list[Divergence] = []
     for d in cmp.divergences:
@@ -355,7 +418,7 @@ def rank_divergences(cmp: Comparison, config: RankConfig | None = None) -> list[
             "category": (category, category_reason),
             "earliest_in_process": earliest[d.id],
             "stability": stability,
-            "proximity_to_failing_exit": _proximity(ev, cmp),
+            "proximity_to_failing_exit": _proximity(ev, cmp, read_info.get(d.id, ("", None))[1]),
             "not_failure_consequence": (0.0, consequence) if consequence else (1.0, None),
         }
         score = sum(config.weights.get(name, 0.0) * value for name, (value, _) in signals.items())

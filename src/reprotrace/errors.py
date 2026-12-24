@@ -38,3 +38,7 @@ class SchemaVersionError(ReproTraceError):
 
 class AIError(ReproTraceError):
     """The optional AI explanation layer failed."""
+
+
+class VerifyError(ReproTraceError):
+    """A comparison cannot be checked by re-running its command."""

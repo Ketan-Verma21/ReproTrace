@@ -45,7 +45,8 @@ PY
 #   RUNS>1 -> OUT/NAME_1.strace ... (one group, same environment)
 # Optional variables set on the call: LABEL (default fixture), TZ_VALUE (adds TZ to the
 # environment), EXTRA_ENV (space-separated NAME=value entries added), SETTINGS_FILE=1
-# (creates settings.toml in the working directory first).
+# (creates settings.toml in the working directory first), TRACE_ENV=1 (capture with
+# --trace-env, which records the environment variables the program reads; needs cc).
 capture() {
   local name=$1 runs=$2 timeout=$3
   shift 3
@@ -60,8 +61,10 @@ capture() {
     env_cmd+=("${extra[@]}")
   fi
   [[ -n "${SETTINGS_FILE:-}" ]] && printf 'debug = false\n' >"$base/settings.toml"
+  local flags=()
+  [[ -n "${TRACE_ENV:-}" ]] && flags+=(--trace-env)
   (cd "$base" && "${env_cmd[@]}" reprotrace capture --label "${LABEL:-fixture}" --runs "$runs" \
-    --timeout "$timeout" -- "$@")
+    --timeout "$timeout" "${flags[@]}" -- "$@")
   local index=0 run suffix
   # Runs are ordered by the start time recorded in their meta.json.
   while read -r run; do
@@ -110,6 +113,15 @@ LABEL=local TZ_VALUE=UTC SETTINGS_FILE=1 EXTRA_ENV="$DESKTOP_ENV" \
 ENV_CMD=(python3 -c "import os; print(os.environ['APP_MODE'])")
 LABEL=good EXTRA_ENV=APP_MODE=prod capture pair_env_good 2 60 "${ENV_CMD[@]}"
 LABEL=bad capture pair_env_bad 2 60 "${ENV_CMD[@]}"
+
+# Phase S exit check: the cause is a missing variable (APP_MODE) and the passing side also
+# has the 13 desktop-style variables above that the failing side lacks. Captured twice,
+# without and with --trace-env, to show what knowing the variables actually read adds.
+LABEL=good EXTRA_ENV="APP_MODE=prod $DESKTOP_ENV" capture envplain_good 2 60 "${ENV_CMD[@]}"
+LABEL=bad capture envplain_bad 2 60 "${ENV_CMD[@]}"
+LABEL=good TRACE_ENV=1 EXTRA_ENV="APP_MODE=prod $DESKTOP_ENV" \
+  capture envread_good 2 60 "${ENV_CMD[@]}"
+LABEL=bad TRACE_ENV=1 capture envread_bad 2 60 "${ENV_CMD[@]}"
 
 # Minimal Docker image: same strace flags as reprotrace.config.STRACE_FLAGS, run directly
 # because the image has no reprotrace install. Produces a .strace file only.

@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "run_21d5057dc079",
+  "label": "good",
+  "group_id": "grp_f299caf007e8",
+  "command": [
+    "python3",
+    "-c",
+    "import os; print(os.environ['APP_MODE'])"
+  ],
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_ms": 32,
+  "started_at": "2026-12-24T19:03:08.891280Z",
+  "git_commit": null,
+  "trace_path": "runs/run_21d5057dc079/raw.strace",
+  "env_redacted": {
+    "APP_MODE": "prod",
+    "AWS_ACCESS_KEY_ID": "<redacted>",
+    "AWS_DEFAULT_REGION": "us-east-1",
+    "AWS_PROFILE": "dev",
+    "AWS_SECRET_ACCESS_KEY": "<redacted>",
+    "DOCKER_BUILDKIT": "1",
+    "EDITOR": "vim",
+    "GIT_EDITOR": "vim",
+    "HISTSIZE": "10000",
+    "HOME": "/home/ketan",
+    "LANG": "en_IN",
+    "MANPAGER": "less",
+    "NODE_ENV": "development",
+    "PAGER": "less",
+    "PATH": "/home/ketan/Code/Python/Reprotrace/.venv/bin:/usr/bin:/bin",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  }
+}

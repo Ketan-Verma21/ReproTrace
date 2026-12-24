@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from reprotrace import config
+from reprotrace.capture.envtrace import EnvTracing, strace_env_args
+from reprotrace.capture.envtrace import prepare as prepare_env_tracing
 from reprotrace.capture.redact import redact_env
 from reprotrace.errors import EXIT_ENVIRONMENT_ERROR, CaptureError
 from reprotrace.models import Run
@@ -60,9 +62,22 @@ def check_command_exists(command: list[str], env: dict[str, str]) -> None:
         )
 
 
-def build_strace_args(strace: Path, trace_path: Path, command: list[str]) -> list[str]:
-    """Build the strace argument list. Never a shell string."""
-    return [str(strace), *config.STRACE_FLAGS, "-o", str(trace_path), "--", *command]
+def build_strace_args(
+    strace: Path, trace_path: Path, command: list[str], extra: list[str] | None = None
+) -> list[str]:
+    """Build the strace argument list. Never a shell string.
+
+    ``extra`` holds additional strace options, such as the ``-E`` injections of --trace-env.
+    """
+    return [
+        str(strace),
+        *config.STRACE_FLAGS,
+        *(extra or []),
+        "-o",
+        str(trace_path),
+        "--",
+        *command,
+    ]
 
 
 def _kill_group(process: subprocess.Popen[bytes], grace_s: float) -> None:
@@ -89,16 +104,21 @@ def run_with_timeout(
     env: dict[str, str],
     cwd: Path,
     grace_s: float = config.KILL_GRACE_S,
+    quiet: bool = False,
 ) -> ProcessResult:
     """Run ``args`` in a new process group, killing the group if it exceeds ``timeout_s``.
 
-    Output is not captured so the user sees their command's output as usual. A negative
-    exit code means the process was ended by that signal number (Python convention).
+    Output is not captured so the user sees their command's output as usual (``quiet``
+    discards it instead). A negative exit code means the process was ended by that signal
+    number (Python convention).
     """
     started = time.monotonic()
     # start_new_session puts strace and every traced child in one process group, so a
     # timeout can stop all of them instead of leaving orphans.
-    process = subprocess.Popen(args, env=env, cwd=cwd, start_new_session=True)
+    output = subprocess.DEVNULL if quiet else None
+    process = subprocess.Popen(
+        args, env=env, cwd=cwd, start_new_session=True, stdout=output, stderr=output
+    )
     try:
         exit_code: int | None = process.wait(timeout=timeout_s)
         timed_out = False
@@ -158,8 +178,12 @@ def capture_run(
     base_dir: Path,
     timeout_s: float,
     env: dict[str, str],
+    tracing: EnvTracing | None = None,
 ) -> Run:
-    """Trace ``command`` once and save ``raw.strace`` and ``meta.json`` under ``base_dir``."""
+    """Trace ``command`` once and save ``raw.strace`` and ``meta.json`` under ``base_dir``.
+
+    With ``tracing`` (--trace-env), environment variable reads are recorded in the trace.
+    """
     strace = find_strace()
     check_command_exists(command, env)
     run_id = new_id("run")
@@ -167,9 +191,13 @@ def capture_run(
     folder.mkdir(parents=True)
     trace_path = folder / config.RAW_TRACE_FILE
 
+    extra = strace_env_args(tracing, env) if tracing else None
     started_at = datetime.now(UTC)
     result = run_with_timeout(
-        build_strace_args(strace, trace_path, command), timeout_s, env, cwd=base_dir
+        build_strace_args(strace, trace_path, command, extra),
+        timeout_s,
+        env,
+        cwd=base_dir,
     )
     check_trace_produced(trace_path, result)
 
@@ -198,15 +226,22 @@ def capture_group(
     base_dir: Path,
     timeout_s: float,
     env: dict[str, str],
+    trace_env: bool = False,
 ) -> list[Run]:
-    """Trace ``command`` ``runs`` times; all runs share one group id."""
+    """Trace ``command`` ``runs`` times; all runs share one group id.
+
+    ``trace_env`` builds (once, cached) and injects the helpers that record which
+    environment variables the program reads.
+    """
     if runs < 1:
         raise CaptureError(f"--runs must be at least 1, got {runs}.")
     if timeout_s <= 0:
         raise CaptureError(f"--timeout must be positive, got {timeout_s}.")
+    tracing = prepare_env_tracing(env) if trace_env else None
     group_id = new_id("grp")
     captured = [
-        capture_run(command, label, group_id, base_dir, timeout_s, env) for _ in range(runs)
+        capture_run(command, label, group_id, base_dir, timeout_s, env, tracing)
+        for _ in range(runs)
     ]
     with connect(base_dir) as conn:
         for run in captured:

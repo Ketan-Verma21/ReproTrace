@@ -43,6 +43,10 @@ reprotrace = "reprotrace.cli:app"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+# Source of the --trace-env getenv() shim, compiled on the user's machine at first use.
+reprotrace = ["capture/envtrace_shim.c"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

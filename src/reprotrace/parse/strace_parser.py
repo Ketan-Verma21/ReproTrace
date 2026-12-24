@@ -13,11 +13,13 @@ from pathlib import Path
 from reprotrace.models import Event, ParseStats, UnparsedLine
 from reprotrace.parse.syntax import scan_call_args, split_args
 from reprotrace.parse.syscalls import (
+    ENV_READ_SYSCALL,
     EXIT_SYSCALL,
     KILLED_SYSCALL,
     SIGNAL_SYSCALL,
     SPAWN_SYSCALLS,
     classify,
+    env_marker_name,
     target_of,
 )
 
@@ -215,6 +217,38 @@ def _process_labels(drafts: list[_Draft]) -> dict[str, str]:
     return labels
 
 
+def _event(run_id: str, seq: int, proc: str, draft: _Draft) -> Event:
+    """Build the Event for one draft; --trace-env markers become ``kind="env"`` reads."""
+    name = env_marker_name(draft.target)
+    if name is not None:
+        return Event(
+            id=f"{run_id}:{seq}",
+            run_id=run_id,
+            proc=proc,
+            seq=seq,
+            kind="env",
+            syscall=ENV_READ_SYSCALL,
+            target=name,
+            args=draft.call.args,
+            result=draft.call.result,
+            errno=draft.call.errno,
+            raw=draft.raw,
+        )
+    return Event(
+        id=f"{run_id}:{seq}",
+        run_id=run_id,
+        proc=proc,
+        seq=seq,
+        kind=classify(draft.call.syscall),
+        syscall=draft.call.syscall,
+        target=draft.target,
+        args=draft.call.args,
+        result=draft.call.result,
+        errno=draft.call.errno,
+        raw=draft.raw,
+    )
+
+
 def parse_lines(lines: Iterable[str], run_id: str) -> tuple[list[Event], ParseStats]:
     """Parse trace lines into events for ``run_id``. Never raises on malformed input."""
     parser = _TraceParser()
@@ -222,22 +256,7 @@ def parse_lines(lines: Iterable[str], run_id: str) -> tuple[list[Event], ParseSt
         parser.feed(line_number, line.rstrip("\n"))
     drafts = parser.finish()
     labels = _process_labels(drafts)
-    events = [
-        Event(
-            id=f"{run_id}:{seq}",
-            run_id=run_id,
-            proc=labels[draft.pid],
-            seq=seq,
-            kind=classify(draft.call.syscall),
-            syscall=draft.call.syscall,
-            target=draft.target,
-            args=draft.call.args,
-            result=draft.call.result,
-            errno=draft.call.errno,
-            raw=draft.raw,
-        )
-        for seq, draft in enumerate(drafts)
-    ]
+    events = [_event(run_id, seq, labels[draft.pid], draft) for seq, draft in enumerate(drafts)]
     parser.stats.event_count = len(events)
     return events, parser.stats
 
