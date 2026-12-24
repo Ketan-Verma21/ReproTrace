@@ -1,16 +1,28 @@
 # CI for ReproTrace.
-#   test:    lint and run the test suite (needs strace: several tests trace real commands).
-#   capture: example of capturing the CI side of a command and uploading the run folder,
-#            so it can be compared with a local capture (see docs/CI.md).
+#   test:      lint and run the test suite (needs strace: several tests trace real commands).
+#   capture:   example of capturing the CI side of a command and uploading the run folder,
+#              so it can be compared with a local capture (see docs/CI.md).
+#   ci passed: one check that is green only when every job above is. The ruleset on main
+#              requires it, so a pull request cannot be merged until all tests pass
+#              (see docs/RELEASING.md, "Protecting main"; ruleset in docs/ruleset-main.json).
+# release.yml calls this workflow too, so nothing is published without the same checks.
 name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
+
+# A newer push to the same pull request cancels the older, now pointless, run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -70,3 +82,16 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+
+  # The single required check for merging. A matrix job has one check per Python version,
+  # and their names change when the matrix does; this one never changes.
+  ci-passed:
+    name: ci passed
+    if: always()
+    needs: [test, capture]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every job succeeded
+        run: |
+          echo 'results: ${{ toJSON(needs.*.result) }}'
+          [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "false" ]

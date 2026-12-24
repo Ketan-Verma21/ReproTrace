@@ -5,11 +5,13 @@ in GitHub Actions, download it, and compare it with a capture from your machine.
 
 ## 1. The workflow
 
-`.github/workflows/ci.yml` has two jobs:
+`.github/workflows/ci.yml` has three jobs:
 
 - `test` runs Ruff and the test suite on Python 3.11 and 3.12.
 - `capture` installs strace and ReproTrace, captures a command twice with the label `ci`, and
   uploads the run folders as an artifact named `reprotrace-ci-runs` (kept for 7 days).
+- `ci passed` succeeds only when both jobs above did; it is the check that `main` requires
+  before a pull request can be merged (`docs/RELEASING.md`, "Protecting main").
 
 The example command in the `capture` job is:
 
@@ -22,8 +24,8 @@ Replace it with the command you want to investigate, for example
 `pytest tests/test_api.py::test_fetch`. Use the exact same command on both sides: processes are
 matched by what they run, so a different command line produces many unrelated differences.
 
-The job runs on every push and pull request, and can be started by hand from the Actions tab
-(`workflow_dispatch`).
+The workflow runs on every push to `main` and every pull request into it, and can be started by
+hand from the Actions tab (`workflow_dispatch`).
 
 ## 2. Download the CI runs
 

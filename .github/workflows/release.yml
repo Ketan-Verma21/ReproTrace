@@ -1,6 +1,8 @@
 # Publish ReproTrace to PyPI with Trusted Publishing (no API tokens stored anywhere).
-#   Release published on GitHub -> build, check, upload to PyPI.
-#   Run manually (Actions tab)  -> build, check, upload to TestPyPI as a trial.
+#   Release published on GitHub -> full CI, build, check, upload to PyPI.
+#   Run manually (Actions tab)  -> full CI, build, check, upload to TestPyPI as a trial.
+# A release is published only from a commit that is on main, and only after the whole test
+# suite passes again on that exact commit.
 # One-time setup on pypi.org and test.pypi.org: see docs/RELEASING.md.
 name: release
 
@@ -13,13 +15,28 @@ permissions:
   contents: read
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history, to check the commit is on main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Check that the release commit is on main
+        if: github.event_name == 'release'
+        run: |
+          git fetch -q origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "Release $GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main." >&2
+            echo "Merge to main first, then tag a commit on main." >&2
+            exit 1
+          fi
       - name: Check that the tag matches the package version
         if: github.event_name == 'release'
         run: |
